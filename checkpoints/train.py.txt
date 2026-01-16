@@ -1,0 +1,133 @@
+import os
+import math
+import yaml
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader
+from torch.utils.tensorboard import SummaryWriter
+
+from dataset import WikiTextDataset
+from model import TransformerDecoderLM
+
+# --------------------------------------------------
+# Create checkpoints folder (SAFE, no disturbance)
+# --------------------------------------------------
+os.makedirs("checkpoints", exist_ok=True)
+
+# --------------------------------------------------
+# Load config
+# --------------------------------------------------
+with open("part1_implementation/config.yaml", "r") as f:
+    config = yaml.safe_load(f)
+
+# Reproducibility
+torch.manual_seed(config["training"]["seed"])
+
+# TensorBoard
+writer = SummaryWriter()
+
+# --------------------------------------------------
+# Dataset
+# --------------------------------------------------
+train_dataset = WikiTextDataset("train", config["model"]["max_len"])
+val_dataset = WikiTextDataset("validation", config["model"]["max_len"])
+
+train_loader = DataLoader(
+    train_dataset,
+    batch_size=config["training"]["batch_size"],
+    shuffle=True
+)
+
+val_loader = DataLoader(
+    val_dataset,
+    batch_size=config["training"]["batch_size"]
+)
+
+# --------------------------------------------------
+# Model
+# --------------------------------------------------
+model = TransformerDecoderLM(
+    vocab_size=50257,
+    d_model=config["model"]["d_model"],
+    n_heads=config["model"]["n_heads"],
+    n_layers=config["model"]["n_layers"],
+    max_len=config["model"]["max_len"]
+)
+
+optimizer = torch.optim.AdamW(
+    model.parameters(),
+    lr=config["training"]["lr"]
+)
+
+loss_fn = nn.CrossEntropyLoss()
+
+best_val_ppl = float("inf")
+
+# --------------------------------------------------
+# Training Loop
+# --------------------------------------------------
+for epoch in range(config["training"]["epochs"]):
+    model.train()
+    total_train_loss = 0.0
+
+    for x, y in train_loader:
+        optimizer.zero_grad()
+
+        logits = model(x)
+        loss = loss_fn(
+            logits.view(-1, logits.size(-1)),
+            y.view(-1)
+        )
+
+        loss.backward()
+        optimizer.step()
+
+        total_train_loss += loss.item()
+
+    train_ppl = math.exp(total_train_loss / len(train_loader))
+    writer.add_scalar("Perplexity/Train", train_ppl, epoch)
+
+    # --------------------------------------------------
+    # Validation
+    # --------------------------------------------------
+    model.eval()
+    total_val_loss = 0.0
+
+    with torch.no_grad():
+        for x, y in val_loader:
+            logits = model(x)
+            loss = loss_fn(
+                logits.view(-1, logits.size(-1)),
+                y.view(-1)
+            )
+            total_val_loss += loss.item()
+
+    val_ppl = math.exp(total_val_loss / len(val_loader))
+    writer.add_scalar("Perplexity/Validation", val_ppl, epoch)
+
+    print(
+        f"Epoch {epoch+1} | "
+        f"Train PPL: {train_ppl:.2f} | "
+        f"Val PPL: {val_ppl:.2f}"
+    )
+
+    # --------------------------------------------------
+    # CHECKPOINTS (THIS IS WHAT YOU NEED)
+    # --------------------------------------------------
+
+    # 1️⃣ Save checkpoint for each epoch
+    torch.save(
+        model.state_dict(),
+        f"checkpoints/epoch_{epoch+1}.pt"
+    )
+
+    # 2️⃣ Save best trained model
+    if val_ppl < best_val_ppl:
+        best_val_ppl = val_ppl
+        torch.save(
+            model.state_dict(),
+            "checkpoints/best_model.pt"
+        )
+        print("✅ Saved best_model.pt")
+
+print("🎉 Training completed successfully.")
